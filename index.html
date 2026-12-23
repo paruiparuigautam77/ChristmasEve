@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Christmas Eve — a tiny dot renderer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh; background: #070812; color: #e8e2d4;
+    font-family: Georgia, 'Times New Roman', serif;
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; padding: 20px 12px;
+  }
+  h1 { font-size: clamp(20px, 4vw, 30px); font-weight: normal; letter-spacing: .04em; }
+  h1 .tree { filter: saturate(.9); }
+  .sub { font-size: 14px; color: #9a93a8; font-style: italic; text-align: center; max-width: 640px; }
+  .stage {
+    width: min(960px, 100%); border: 1px solid #2a2740; border-radius: 10px;
+    overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.65), 0 0 90px rgba(255,170,60,.05);
+    background: #0a0a18;
+  }
+  canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px;
+    background: #17142b; color: #e8e2d4; border: 1px solid #3a3560;
+    border-radius: 999px; padding: 9px 18px; cursor: pointer; transition: all .2s;
+  }
+  button:hover { background: #221d42; border-color: #6a5fa8; }
+  button.on { background: #3d2c14; border-color: #c98f3a; color: #ffd98a; }
+  .note { font-size: 12.5px; color: #6f6a85; font-family: ui-monospace, Menlo, monospace; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>christmas eve <span class="tree">🎄</span></h1>
+  <p class="sub">In the dark, one spark runs along the fairy lights — each bulb lighting on a note
+     of the music box. Then the star, the fire, snow outside, and a cat that sleeps through all of it.</p>
+
+  <div class="stage"><canvas id="cv" width="960" height="640"></canvas></div>
+
+  <div class="controls">
+    <button id="soundBtn">♪ &nbsp;music box: off</button>
+    <button id="restartBtn">↺ &nbsp;restart the evening</button>
+    <button id="skipBtn">✦ &nbsp;skip to the lit room</button>
+  </div>
+  <p class="note">every dot is computed in this one file · no libraries, no images · click “music box” for sound</p>
+
+<script>
+'use strict';
+/* ============================================================
+   Christmas Eve — a tiny dot renderer in one standalone file.
+   The scene is painted into a small off-screen buffer
+   (480x320) and scaled up, so every "dot" is computed,
+   never drawn from an image. 88 bulbs, one per music-box note.
+   ============================================================ */
+const W = 480, H = 320;
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const buf = document.createElement('canvas'); buf.width = W; buf.height = H;
+const g = buf.getContext('2d');
+
+/* ---------- helpers ---------- */
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp  = (a,b,t)=>a+(b-a)*t;
+const smooth= t=>{ t=clamp(t,0,1); return t*t*(3-2*t); };
+// deterministic pseudo-random so the room is the same every visit
+let seed = 20261224;
+const rnd = ()=>{ seed=(seed*1103515245+12345)&0x7fffffff; return seed/0x7fffffff; };
+function shade(hex, f){ // multiply a #rrggbb colour by f
+  const n=parseInt(hex.slice(1),16);
+  const r=clamp(((n>>16)&255)*f,0,255)|0, gg=clamp(((n>>8)&255)*f,0,255)|0, b=clamp((n&255)*f,0,255)|0;
+  return `rgb(${r},${gg},${b})`;
+}
+function rect(x,y,w,h,c){ g.fillStyle=c; g.fillRect(x|0,y|0,Math.ceil(w),Math.ceil(h)); }
+function dot(x,y,r,c){ g.fillStyle=c; g.beginPath(); g.arc(x,y,r,0,6.2832); g.fill(); }
+function tri(x1,y1,x2,y2,x3,y3,c){ g.fillStyle=c; g.beginPath(); g.moveTo(x1,y1); g.lineTo(x2,y2); g.lineTo(x3,y3); g.closePath(); g.fill(); }
+
+/* ---------- the tree's 88 bulbs ----------
+   8 swags of fairy lights: 4+6+8+10+12+14+16+18 = 88 */
+const TREE_CX = 398, TREE_TOP = 58, TREE_BOT = 262;
+const BULB_COLOURS = ['#ffd166','#ff8fa3','#8ecae6','#b8f1cc','#ffb703','#f4a7c3'];
+const bulbs = [];
+{
+  const perRow=[4,6,8,10,12,14,16,18];
+  perRow.forEach((count,row)=>{
+    const t=row/(perRow.length-1);
+    const y=lerp(84,248,t), half=lerp(16,72,t);
+    for(let i=0;i<count;i++){
+      const u=count===1?0.5:i/(count-1);
+      bulbs.push({
+        x:TREE_CX- half + u*2*half,
+        y:y + Math.sin(u*Math.PI)*7,               // the sag of the wire
+        c:BULB_COLOURS[(bulbs.length*7+row)%BULB_COLOURS.length],
+        phase:rnd()*6.28
+      });
+    }
+  });
+}
+/* ornaments + snow + stars, fixed by the seed */
+const ornaments=Array.from({length:46},()=>{
+  const t=rnd(), y=lerp(78,254,t), half=lerp(14,70,t);
+  return {x:TREE_CX+(rnd()*2-1)*half, y, c:['#c0392b','#e0aa3e','#7fb3d5','#d988b9'][rnd()*4|0], r:1.6+rnd()*1.4};
+});
+const snowflakes=Array.from({length:160},()=>({x:26+rnd()*118, y:rnd()*150, s:.25+rnd()*.7, drift:rnd()*6.28, r:.7+rnd()*1.3}));
+const embers=Array.from({length:42},()=>({x:0,y:0,life:rnd(),vx:(rnd()-.5)*.25,vy:-.5-rnd()*.8}));
+
+/* ---------- timeline (seconds, loops) ---------- */
+const T = { sparkStart:1.6, bulbEvery:0.17, star:0, fire:0, snow:0, fade:31.5, loop:35 };
+T.star = T.sparkStart + bulbs.length*T.bulbEvery + 0.4;   // ≈ 17.0
+T.fire = T.star + 0.9;
+T.snow = T.fire + 1.6;
+
+let startAt = performance.now()/1000;
+let litCount = 0;                 // bulbs lit so far (for the music)
+function sceneTime(now){ return (now - startAt) % T.loop; }
+
+/* ---------- music box (Web Audio, Silent Night — public domain) ---------- */
+let audio=null, soundOn=false;
+const NOTE={G4:392,A4:440,B4:493.88,C5:523.25,D5:587.33,E5:659.25,F5:698.46,G5:783.99};
+const MELODY=['G4','A4','G4','E5','G4','A4','G4','E5','D5','D5','B4','C5','C5','G4',
+              'A4','A4','C5','B4','A4','G4','A4','G4','E5','A4','A4','C5','B4','A4','G4','A4','G4','E5',
+              'D5','D5','F5','D5','B4','C5','E5','C5','G4','E5','G4','F5','D5','C5'];
+function playNote(i){
+  if(!soundOn||!audio) return;
+  const f=NOTE[MELODY[i%MELODY.length]], t=audio.currentTime;
+  [[f,0.20],[f*2,0.07],[f*3.01,0.028]].forEach(([freq,vol])=>{
+    const o=audio.createOscillator(), gn=audio.createGain();
+    o.type='sine'; o.frequency.value=freq;
+    gn.gain.setValueAtTime(0,t);
+    gn.gain.linearRampToValueAtTime(vol,t+0.008);
+    gn.gain.exponentialRampToValueAtTime(0.0001,t+1.6);
+    o.connect(gn).connect(audio.destination); o.start(t); o.stop(t+1.7);
+  });
+}
+
+/* ---------- painting the room ---------- */
+function paint(now){
+  const t = sceneTime(now);
+  const fade = 1 - smooth((t-T.fade)/2.6);                    // lights dim at the end
+  const lit  = clamp(Math.floor((t-T.sparkStart)/T.bulbEvery),0,bulbs.length);
+  const star = smooth((t-T.star)/1.2)*fade;
+  const fire = smooth((t-T.fire)/2.4)*fade;
+  const snowAmt = (0.15 + 0.85*smooth((t-T.snow)/3))*fade;
+  const glow = (0.10 + 0.9*(lit/bulbs.length))*fade;          // how lit the room feels
+  const flick = 0.86 + 0.14*Math.sin(now*11)+0.06*Math.sin(now*23.7);
+
+  /* music: one note per bulb as it lights */
+  if(lit>litCount){ for(let i=litCount;i<lit;i++) playNote(i); }
+  if(t<1) litCount=0; else litCount=Math.max(litCount,lit);
+
+  /* wall + floor */
+  const wall=g.createLinearGradient(0,0,0,H);
+  wall.addColorStop(0,shade('#232038',0.35+0.75*glow));
+  wall.addColorStop(0.72,shade('#2e2440',0.35+0.75*glow));
+  wall.addColorStop(0.721,shade('#3a2a20',0.4+0.8*glow));
+  wall.addColorStop(1,shade('#241a12',0.4+0.8*glow));
+  g.fillStyle=wall; g.fillRect(0,0,W,H);
+  for(let i=0;i<9;i++) rect(0,232+i*11,W,1,shade('#17100b',0.5+glow));   // floor boards
+
+  /* window with snow outside */
+  const win={x:26,y:34,w:118,h:150};
+  rect(win.x-5,win.y-5,win.w+10,win.h+10,shade('#4a3626',0.4+0.8*glow));
+  const sky=g.createLinearGradient(0,win.y,0,win.y+win.h);
+  sky.addColorStop(0,'#0d1830'); sky.addColorStop(1,'#27406b');
+  g.fillStyle=sky; g.fillRect(win.x,win.y,win.w,win.h);
+  dot(win.x+92,win.y+30,11,'#e9e4cf'); dot(win.x+87,win.y+26,9,'#16264a'); // crescent moon
+  tri(win.x,win.y+win.h,win.x+52,win.y+96,win.x+104,win.y+win.h,'#dfe8f2'); // snowy hills
+  tri(win.x+40,win.y+win.h,win.x+92,win.y+108,win.x+win.w,win.y+win.h,'#cddcf0');
+  const flakesShown=Math.floor(snowflakes.length*snowAmt);
+  for(let i=0;i<flakesShown;i++){
+    const s=snowflakes[i];
+    s.y+=s.s; s.x+=Math.sin(now*1.4+s.drift)*0.22;
+    if(s.y>win.y+win.h){ s.y=win.y+2; s.x=win.x+rnd()*win.w; }
+    if(s.x<win.x) s.x+=win.w; if(s.x>win.x+win.w) s.x-=win.w;
+    dot(s.x,s.y,s.r,'rgba(245,248,255,0.92)');
+  }
+  rect(win.x+win.w/2-2,win.y,4,win.h,shade('#4a3626',0.4+0.8*glow));
+  rect(win.x,win.y+win.h/2-2,win.w,4,shade('#4a3626',0.4+0.8*glow));
+  rect(win.x-8,win.y+win.h+5,win.w+16,5,shade('#5a4230',0.4+0.8*glow)); // sill
+
+  /* fireplace */
+  const fp={x:178,y:128,w:118,h:132};
+  rect(fp.x-6,fp.y-10,fp.w+12,10,shade('#5a4230',0.45+0.85*glow));       // mantel shelf
+  for(let ry=0;ry<9;ry++)for(let rx=0;rx<6;rx++){                        // stone bricks
+    const bx=fp.x+rx*20+(ry%2?9:0), by=fp.y+ry*15;
+    if(bx>fp.x+fp.w-14) continue;
+    rect(bx+1,by+1,17,12,shade(['#5d4a42','#66524a','#54423c'][(rx+ry)%3],0.4+0.85*glow));
+  }
+  rect(fp.x+26,fp.y+44,66,88,'#120c0a');                                 // firebox
+  rect(fp.x+20,fp.y+38,78,7,shade('#3c2d24',0.4+0.8*glow));
+  /* stockings on the mantel */
+  ['#b03a3a','#3a7d5c','#b03a3a'].forEach((c,i)=>{
+    const sx=fp.x+16+i*38, sway=Math.sin(now*1.1+i*2)*1.2*fire;
+    rect(sx+sway,fp.y,11,26,shade(c,0.45+0.85*glow));
+    rect(sx+sway,fp.y,11,5,'#e8e2d4');
+    rect(sx+sway,fp.y+21,16,8,shade(c,0.45+0.85*glow));
+  });
+  /* candles on the mantel */
+  [fp.x+6,fp.x+fp.w-12].forEach((cx,i)=>{
+    rect(cx,fp.y-26,6,16,'#e8e0cc');
+    const fl=fire*(0.8+0.25*Math.sin(now*13+i*3));
+    if(fl>0.03){ dot(cx+3,fp.y-31,3.4*fl,'rgba(255,190,80,0.95)'); dot(cx+3,fp.y-31,7*fl,'rgba(255,150,50,0.20)'); }
+  });
+  /* logs + fire */
+  rect(fp.x+36,fp.y+116,44,8,shade('#4a2f1d',0.5+0.7*glow));
+  rect(fp.x+42,fp.y+108,34,8,shade('#5a3a22',0.5+0.7*glow));
+  if(fire>0.02){
+    const cx=fp.x+59, base=fp.y+118;
+    for(let i=0;i<26;i++){
+      const u=i/25, sway=Math.sin(now*6+i*1.7)*3.2*(1-Math.abs(u-.5)*1.4);
+      const hgt=(16+30*Math.sin(u*Math.PI))*fire*flick*(0.85+0.3*Math.sin(now*9+i*2.3));
+      const x=cx-24+u*48+sway*0.4;
+      dot(x,base-hgt*0.45,5.2,'rgba(230,90,30,0.55)');
+      dot(x,base-hgt*0.72,3.6,'rgba(250,160,50,0.75)');
+      dot(x,base-hgt,2.0,'rgba(255,225,140,0.95)');
+    }
+    embers.forEach(e=>{
+      e.life+=0.008; if(e.life>1){ e.life=0; e.x=cx+(rnd()-.5)*36; e.y=base-6; }
+      e.x+=e.vx+Math.sin(now*4+e.life*9)*0.2; e.y+=e.vy;
+      dot(e.x,e.y,1.1,`rgba(255,${170+((1-e.life)*70)|0},60,${(1-e.life)*fire})`);
+    });
+  }
+
+  /* rug + sleeping cat */
+  g.fillStyle=shade('#5c2e35',0.4+0.85*glow);
+  g.beginPath(); g.ellipse(238,290,96,20,0,0,6.2832); g.fill();
+  g.strokeStyle=shade('#c9a35c',0.4+0.85*glow); g.lineWidth=2;
+  g.beginPath(); g.ellipse(238,290,82,15,0,0,6.2832); g.stroke();
+  const breath=1+0.035*Math.sin(now*1.15);                               // slow breathing
+  const catC=shade('#8a7a6d',0.45+0.85*glow), catD=shade('#6d5f54',0.45+0.85*glow);
+  g.fillStyle=catC; g.beginPath(); g.ellipse(238,284,34,13*breath,0,0,6.2832); g.fill(); // curled body
+  dot(212,280,11*breath,catC);                                            // head
+  tri(204,272,207,262,211,271,catD);                                      // ears
+  const earFlick=(Math.sin(now*0.53)>0.985)?2.4:0;                        // …one ear flicks
+  tri(214,270,219,261+earFlick,221,270,catD);
+  g.strokeStyle=catD; g.lineWidth=4; g.beginPath();                       // tail wrapped round
+  g.arc(240,285,35,0.25,2.4); g.stroke();
+  g.strokeStyle=shade('#3a332c',0.6+0.6*glow); g.lineWidth=1.6;           // closed eye
+  g.beginPath(); g.arc(208,281,3.4,0.3,2.6); g.stroke();
+  for(let i=0;i<3;i++){                                                   // floating z's
+    const zt=((now*0.22+i/3)%1);
+    g.fillStyle=`rgba(200,205,230,${(1-zt)*0.75*glow})`;
+    g.font=`${7+zt*7}px Georgia`; g.fillText('z',196-zt*10,262-zt*26);
+  }
+
+  /* presents under the tree */
+  [[330,268,'#b03a3a','#e0aa3e'],[362,276,'#3a6d8c','#e8e2d4'],[432,272,'#3a7d5c','#e0aa3e'],[452,282,'#7d4a8c','#f4a7c3']]
+  .forEach(([px,py,c,rib])=>{
+    rect(px,py,26,18,shade(c,0.45+0.85*glow));
+    rect(px+11,py,4,18,shade(rib,0.5+0.8*glow)); rect(px,py+7,26,4,shade(rib,0.5+0.8*glow));
+  });
+
+  /* the tree: layered branches, every dot computed */
+  rect(TREE_CX-6,TREE_BOT,12,16,shade('#4a2f1d',0.45+0.8*glow));
+  const layers=7;
+  for(let L=layers-1;L>=0;L--){
+    const lt=L/(layers-1), topY=lerp(TREE_TOP+16,TREE_BOT-44,lt), half=lerp(20,80,lt), hgt=52;
+    tri(TREE_CX-half,topY+hgt,TREE_CX+half,topY+hgt,TREE_CX,topY,
+        shade(L%2?'#1e4d33':'#256040',0.42+0.9*glow));
+  }
+  for(let i=0;i<260;i++){                                                 // needle speckle
+    const tt=((i*37)%100)/100, yy=lerp(76,258,tt), half=lerp(16,76,tt);
+    const xx=TREE_CX+(((i*53)%100)/100*2-1)*half*0.94;
+    dot(xx,yy,1.1,shade(i%3?'#2e7d52':'#17402a',0.42+0.95*glow));
+  }
+  ornaments.forEach(o=>dot(o.x,o.y,o.r,shade(o.c,0.5+0.9*glow)));
+  /* the wire the spark runs along */
+  g.strokeStyle=`rgba(20,26,20,${0.55+0.3*glow})`; g.lineWidth=1.2; g.beginPath();
+  bulbs.forEach((b,i)=> i?g.lineTo(b.x,b.y):g.moveTo(b.x,b.y)); g.stroke();
+  /* bulbs: dim glass until lit, then a warm halo */
+  bulbs.forEach((b,i)=>{
+    if(i<lit){
+      const tw=0.82+0.18*Math.sin(now*3.2+b.phase);
+      dot(b.x,b.y,7.5*tw*fade,b.c+'2e'); dot(b.x,b.y,3.4*tw*fade,b.c+'66');
+      dot(b.x,b.y,2.1,b.c); dot(b.x-0.7,b.y-0.7,0.8,'#ffffff');
+    } else dot(b.x,b.y,1.9,shade(b.c,0.32));
+  });
+  /* the travelling spark */
+  if(t>T.sparkStart && lit<bulbs.length){
+    const u=(t-T.sparkStart)/T.bulbEvery, i=Math.floor(u), f=u-i;
+    const a=bulbs[Math.max(0,i-1)], b=bulbs[Math.min(bulbs.length-1,i)];
+    const sx=lerp(a.x,b.x,f), sy=lerp(a.y,b.y,f);
+    dot(sx,sy,6,'rgba(255,230,160,0.35)'); dot(sx,sy,2.4,'#fff3cf'); dot(sx,sy,1.1,'#ffffff');
+  }
+  /* the star, last of all */
+  if(star>0.02){
+    const sx=TREE_CX, sy=TREE_TOP+2, R=11*star*(0.94+0.06*Math.sin(now*2.4));
+    dot(sx,sy,R*2.1,'rgba(255,205,90,0.16)'); dot(sx,sy,R*1.25,'rgba(255,215,120,0.25)');
+    g.fillStyle='#ffd977'; g.beginPath();
+    for(let i=0;i<10;i++){
+      const ang=-Math.PI/2+i*Math.PI/5, r=i%2?R*0.45:R;
+      const px=sx+Math.cos(ang)*r, py=sy+Math.sin(ang)*r;
+      i?g.lineTo(px,py):g.moveTo(px,py);
+    }
+    g.closePath(); g.fill();
+  }
+
+  /* warm light pooling in the room */
+  if(glow>0.12){
+    const pool=g.createRadialGradient(TREE_CX,170,10,TREE_CX,170,300);
+    pool.addColorStop(0,`rgba(255,190,90,${0.16*glow})`); pool.addColorStop(1,'rgba(255,190,90,0)');
+    g.fillStyle=pool; g.fillRect(0,0,W,H);
+  }
+  if(fire>0.02){
+    const pool=g.createRadialGradient(fp.x+59,fp.y+92,6,fp.x+59,fp.y+92,190);
+    pool.addColorStop(0,`rgba(255,140,50,${0.20*fire*flick})`); pool.addColorStop(1,'rgba(255,140,50,0)');
+    g.fillStyle=pool; g.fillRect(0,0,W,H);
+  }
+  /* vignette */
+  const vg=g.createRadialGradient(W/2,H/2,H*0.42,W/2,H/2,H*0.95);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,10,0.5)');
+  g.fillStyle=vg; g.fillRect(0,0,W,H);
+
+  /* scale the dot buffer up to the page */
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(buf,0,0,cv.width,cv.height);
+
+  /* HUD, like the little counter in the original */
+  ctx.font='15px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillStyle='rgba(8,8,20,0.55)'; ctx.fillRect(14,14,330,30);
+  ctx.fillStyle='#cfc8e8';
+  ctx.fillText(`bulbs ${lit}/${bulbs.length} · fire ${fire.toFixed(1)} · snow ${flakesShown}`,26,35);
+  ctx.fillStyle='rgba(207,200,232,0.55)';
+  ctx.fillText('christmas-eve.html · running · 60 fps',26,cv.height-18);
+}
+
+function frame(){ paint(performance.now()/1000); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+
+/* ---------- controls ---------- */
+const soundBtn=document.getElementById('soundBtn');
+soundBtn.onclick=()=>{
+  if(!audio) audio=new (window.AudioContext||window.webkitAudioContext)();
+  if(audio.state==='suspended') audio.resume();
+  soundOn=!soundOn;
+  soundBtn.textContent=soundOn?'♪  music box: on':'♪  music box: off';
+  soundBtn.classList.toggle('on',soundOn);
+};
+document.getElementById('restartBtn').onclick=()=>{
+  startAt=performance.now()/1000; litCount=0;
+};
+document.getElementById('skipBtn').onclick=()=>{
+  startAt=performance.now()/1000-(T.snow+3.2); litCount=bulbs.length;
+};
+</script>
+</body>
+</html>
